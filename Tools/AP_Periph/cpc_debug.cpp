@@ -10,8 +10,8 @@ extern const AP_HAL::HAL &hal;
 
 /*
   Carbonix CPC bring-up debug, called at 1Hz. Prints all battery monitor
-  voltages, temperature sensor readings and TMP1075 ALERT pin states
-  (1 = alert) to the DroneCAN log console, labelled by
+  voltages, temperature sensor readings and raw TMP1075 ALERT pin levels
+  (0 = alert) to the DroneCAN log console, labelled by
   HAL_PERIPH_CPC_BATT_LABELS / HAL_PERIPH_CPC_TEMP_LABELS.
  */
 void AP_Periph_FW::cpc_debug_print()
@@ -43,11 +43,11 @@ void AP_Periph_FW::cpc_debug_print()
     can_printf("T%s", tbuf);
 #endif
 
-    // TMP1075 ALERT is active-low
+    // TMP1075 ALERT is active-low: raw pin level, 0 = alert, 1 = normal
     char abuf[40] {};
     uint8_t alen = 0;
     const auto add_alert = [&](const char *label, ioline_t line) {
-        alen += hal.util->snprintf(&abuf[alen], sizeof(abuf) - alen, " %s:%u", label, unsigned(!palReadLine(line)));
+        alen += hal.util->snprintf(&abuf[alen], sizeof(abuf) - alen, " %s:%u", label, unsigned(palReadLine(line)));
     };
 #ifdef HAL_GPIO_PIN_8V2_LEFT_TEMP_ALERT
     add_alert("8V2L", HAL_GPIO_PIN_8V2_LEFT_TEMP_ALERT);
