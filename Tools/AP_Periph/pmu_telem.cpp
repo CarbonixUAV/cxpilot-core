@@ -2,6 +2,10 @@
 
 #ifdef HAL_PERIPH_ENABLE_PMU_TELEM
 
+#if !defined(HAL_PERIPH_ENABLE_ESC_APD) && !defined(HAL_PERIPH_ENABLE_HWESC)
+#error "PMU telemetry needs ESC_NUMBER: enable HAL_PERIPH_ENABLE_ESC_APD or HAL_PERIPH_ENABLE_HWESC"
+#endif
+
 #include <dronecan_msgs.h>
 
 extern const AP_HAL::HAL &hal;
@@ -31,6 +35,10 @@ extern const AP_HAL::HAL &hal;
     [16] i8  controller temperature degC
     [17] i8  motor temperature degC
     [18] u16 parse error count
+
+  Each non-stale send also broadcasts esc.Status on index ESC_NUMBER:
+  voltage, current, electrical RPM, and motor temperature (not controller
+  temperature) in Kelvin.
  */
 
 #define PMU_TELEM_BAUD 115200
@@ -40,6 +48,7 @@ extern const AP_HAL::HAL &hal;
 #define PMU_TELEM_FLEXDEBUG_ID 201
 #define PMU_TELEM_VERSION 1
 #define PMU_TELEM_RPM_MAX 1e7f
+#define PMU_TELEM_ESC_RPM_MAX 131071 // esc.Status rpm is int18
 
 struct PACKED pmu_telem_payload {
     uint8_t version;
@@ -207,6 +216,27 @@ void AP_Periph_FW::pmu_telem_send(bool stale)
                      CANARD_TRANSFER_PRIORITY_LOW,
                      &buffer[0],
                      total_size);
+
+    if (!stale) {
+        uavcan_equipment_esc_Status esc {};
+        esc.esc_index = g.esc_number[0];
+        esc.voltage = pmu.voltage;
+        esc.current = pmu.current;
+        // motor temperature, not controller temperature
+        esc.temperature = C_TO_KELVIN(pmu.temp_mot);
+        // electrical RPM, no pole-count conversion
+        esc.rpm = MIN(pmu.rpm, uint32_t(PMU_TELEM_ESC_RPM_MAX));
+        esc.power_rating_pct = 0;
+        esc.error_count = pmu.err_count;
+
+        uint8_t esc_buffer[UAVCAN_EQUIPMENT_ESC_STATUS_MAX_SIZE];
+        const uint16_t esc_size = uavcan_equipment_esc_Status_encode(&esc, esc_buffer, !canfdout());
+        canard_broadcast(UAVCAN_EQUIPMENT_ESC_STATUS_SIGNATURE,
+                         UAVCAN_EQUIPMENT_ESC_STATUS_ID,
+                         CANARD_TRANSFER_PRIORITY_LOW,
+                         &esc_buffer[0],
+                         esc_size);
+    }
 
     pmu.last_send_ms = AP_HAL::millis();
     pmu.new_line = false;
