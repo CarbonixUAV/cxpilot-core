@@ -82,6 +82,25 @@ private:
     Assist_Hysteresis angle_error;
     Assist_Hysteresis alt_error;
 
+    // Simple model of how quickly the aircraft can follow a commanded angle.
+    // Stops a step in the command from looking like an attitude error.
+    class Shaped_Angle {
+    public:
+        // Start from the next commanded angle
+        void reset() { valid = false; }
+
+        // Step towards the commanded angle, returns the modeled angle.
+        // Uses the controller's time constant and rate limits, a limit of 0
+        // means unlimited.
+        float update(float target_deg, float tau_s, float rmax_up_degs, float rmax_dn_degs, float dt);
+
+    private:
+        float angle_deg;
+        bool valid;
+    };
+    Shaped_Angle shaped_roll;
+    Shaped_Angle shaped_pitch;
+
     // Force and speed assist have no hysteresis
     bool force_assist;
     bool speed_assist;
