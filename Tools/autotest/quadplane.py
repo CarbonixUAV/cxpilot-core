@@ -10,6 +10,7 @@ import os
 import numpy
 import math
 import copy
+import re
 
 from pymavlink import mavutil
 from pymavlink.rotmat import Vector3
@@ -923,6 +924,80 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         self.context_pop()
 
         self.wait_disarmed(timeout=200)
+
+    def QAssistShaping(self):
+        '''QAssist angle check ignores lag behind the command, not real upsets'''
+        self.set_parameters({
+            "ROLL_LIMIT_DEG": 35,
+            "Q_ASSIST_ANGLE": 15,
+            "Q_ASSIST_DELAY": 0,
+            "RLL2SRV_RMAX": 60,
+        })
+        envelope_deg = 35 + 5
+
+        self.takeoff(50, mode="QHOVER", timeout=90)
+        self.set_rc(3, 1800)
+        self.change_mode("FBWA")
+        self.wait_servo_channel_value(5, self.get_parameter("Q_M_PWM_MIN"), timeout=60)
+        self.delay_sim_time(10)
+
+        # these depend on reacting to the roll angle, so don't run too fast
+        self.context_set_speedup(5)
+        self.context_set_message_rate_hz('ATTITUDE', 50)
+        self.context_collect('STATUSTEXT')
+
+        def assert_no_angle_assist():
+            if self.statustext_in_collections("Angle assist"):
+                raise NotAchievedException("Nuisance angle assist")
+
+        self.start_subtest("Hard roll-in must not trip")
+        self.set_rc(1, 1000)
+        self.wait_roll(-35, 3, minimum_duration=3)
+        self.set_rc(1, 2000)
+        self.wait_roll(envelope_deg + 3, 3)  # overshoots, or this proves nothing
+        self.wait_roll(35, 3, minimum_duration=3)
+        assert_no_angle_assist()
+
+        # the slow tune only passes if the check allows for the tuned roll rate
+        for rmax in 60, 20:
+            self.start_subtest("Hard level-off at %u deg/s must not trip" % rmax)
+            # fly out of trim, to hold a turn steadily just outside the envelope
+            self.context_push()
+            self.set_parameters({
+                "RLL_RATE_I": 0,
+                "RLL2SRV_RMAX": rmax,
+                "SERVO1_TRIM": 1550,
+            })
+            self.set_rc(1, 2000)
+            self.wait_roll(envelope_deg + 1.5, 1.4, minimum_duration=3)
+            self.set_rc(1, 1500)
+            self.wait_roll(5, 5, minimum_duration=3)
+            self.context_pop()
+            assert_no_angle_assist()
+
+        for stick, name in (1500, "level"), (2000, "a full bank turn"):
+            self.start_subtest("Upset from %s must trip" % name)
+            self.set_rc(1, stick)
+            self.delay_sim_time(10)
+            self.context_clear_collection('STATUSTEXT')
+            self.set_parameters({
+                "SERVO1_MIN": 1900,
+                "SERVO1_MAX": 1900,
+                "SERVO1_TRIM": 1900,
+            })
+            m = self.wait_statustext("Angle assist", timeout=5, check_context=True)
+            bank_deg = abs(int(re.search(r"r=(-?\d+)", m.text).group(1)))
+            # latest trip is Q_ASSIST_ANGLE past the limit, 2 deg allows for roll while triggering
+            if bank_deg > 35 + 15 + 2:
+                raise NotAchievedException("Tripped late, at %u deg" % bank_deg)
+            self.set_parameters({
+                "SERVO1_MIN": 1000,
+                "SERVO1_MAX": 2000,
+                "SERVO1_TRIM": 1500,
+            })
+
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
 
     def LoiterAltQLand(self):
         '''test loitering and qland with terrain involved'''
@@ -2963,6 +3038,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.Mission,
             self.Weathervane,
             self.QAssist,
+            self.QAssistShaping,
             self.GyroFFT,
             self.Tailsitter,
             self.CopterTailsitter,

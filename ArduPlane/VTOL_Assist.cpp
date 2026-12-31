@@ -44,6 +44,25 @@ bool VTOL_Assist::Assist_Hysteresis::update(const bool trigger, const uint32_t &
     return ret;
 }
 
+// Step towards the commanded angle, returns the modeled angle
+float VTOL_Assist::Shaped_Angle::update(const float target_deg, const float tau_s, const float rmax_up_degs, const float rmax_dn_degs, const float dt)
+{
+    if (!valid) {
+        angle_deg = target_deg;
+        valid = true;
+    }
+    // The controllers apply the same lower limit to the time constant
+    float rate_degs = (target_deg - angle_deg) / MAX(tau_s, 0.05f);
+    if (is_positive(rmax_up_degs)) {
+        rate_degs = MIN(rate_degs, rmax_up_degs);
+    }
+    if (is_positive(rmax_dn_degs)) {
+        rate_degs = MAX(rate_degs, -rmax_dn_degs);
+    }
+    angle_deg += rate_degs * dt;
+    return angle_deg;
+}
+
 // Assistance not needed, reset any state
 void VTOL_Assist::reset()
 {
@@ -51,6 +70,8 @@ void VTOL_Assist::reset()
     speed_assist = false;
     angle_error.reset();
     alt_error.reset();
+    shaped_roll.reset();
+    shaped_pitch.reset();
 }
 
 /*
@@ -86,6 +107,8 @@ bool VTOL_Assist::should_assist(float aspeed, bool have_airspeed)
         speed_assist = false;
         alt_error.reset();
         angle_error.reset();
+        shaped_roll.reset();
+        shaped_pitch.reset();
         return force_assist;
     }
 
@@ -115,6 +138,8 @@ bool VTOL_Assist::should_assist(float aspeed, bool have_airspeed)
     if (angle <= 0) {
         // Angle assist disabled
         angle_error.reset();
+        shaped_roll.reset();
+        shaped_pitch.reset();
 
     } else {
 
@@ -126,9 +151,23 @@ bool VTOL_Assist::should_assist(float aspeed, bool have_airspeed)
                                      (plane.ahrs.pitch_sensor < (plane.aparm.pitch_limit_max*100 + allowed_envelope_error_cd)) &&
                                      (plane.ahrs.pitch_sensor > (plane.aparm.pitch_limit_min*100 - allowed_envelope_error_cd));
 
-        const int32_t max_angle_cd = 100U*angle;
-        const bool inside_angle_error = (labs(plane.ahrs.roll_sensor - plane.nav_roll_cd) < max_angle_cd) &&
-                                        (labs(plane.ahrs.pitch_sensor - plane.nav_pitch_cd) < max_angle_cd);
+        // Only count an error when off from both the raw command and the
+        // command the aircraft could realistically have followed by now. The
+        // latter is kept inside the attitude limits, so that being
+        // Q_ASSIST_ANGLE outside of them counts unless the raw command is
+        // outside them too (inverted flight, tailsitter transitions).
+        const float roll_deg = plane.ahrs.roll_sensor * 0.01f;
+        const float pitch_deg = plane.ahrs.pitch_sensor * 0.01f;
+        const float nav_roll_deg = plane.nav_roll_cd * 0.01f;
+        const float nav_pitch_deg = plane.nav_pitch_cd * 0.01f;
+        const float roll_rmax = plane.rollController.rmax();
+        const float shaped_roll_deg = shaped_roll.update(constrain_float(nav_roll_deg, -plane.aparm.roll_limit, plane.aparm.roll_limit),
+                                                         plane.rollController.tau(), roll_rmax, roll_rmax, plane.G_Dt);
+        const float shaped_pitch_deg = shaped_pitch.update(constrain_float(nav_pitch_deg, plane.aparm.pitch_limit_min, plane.aparm.pitch_limit_max),
+                                                           plane.pitchController.tau(), plane.pitchController.rmax_up(), plane.pitchController.rmax_dn(), plane.G_Dt);
+        const float roll_error = MIN(fabsf(roll_deg - nav_roll_deg), fabsf(roll_deg - shaped_roll_deg));
+        const float pitch_error = MIN(fabsf(pitch_deg - nav_pitch_deg), fabsf(pitch_deg - shaped_pitch_deg));
+        const bool inside_angle_error = (roll_error < angle) && (pitch_error < angle);
 
         if (angle_error.update(!inside_envelope && !inside_angle_error, now_ms, tigger_delay_ms, clear_delay_ms)) {
             gcs().send_text(MAV_SEVERITY_WARNING, "Angle assist r=%d p=%d",
