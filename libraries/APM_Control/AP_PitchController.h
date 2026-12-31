@@ -51,6 +51,10 @@ public:
     AP_Float &kFF(void) { return rate_pid.ff(); }
     AP_Float &tau(void) { return gains.tau; }
 
+    // maximum pitch up and down rates in deg/s, 0 if not limited
+    float rmax_up(void) const { return gains.rmax_pos; }
+    float rmax_dn(void) const { return gains.rmax_neg; }
+
     void convert_pid();
 
 private:

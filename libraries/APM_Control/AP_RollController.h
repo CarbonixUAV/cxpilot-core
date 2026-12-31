@@ -53,6 +53,9 @@ public:
     AP_Float &kFF(void) { return rate_pid.ff(); }
     AP_Float &tau(void) { return gains.tau; }
 
+    // maximum roll rate in deg/s, 0 if not limited
+    float rmax(void) const { return gains.rmax_pos; }
+
     void convert_pid();
 
     /*
